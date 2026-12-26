@@ -908,11 +908,30 @@ function gv_test_aktion($aktion)
     }
 }
 
+/** Kopfzeile und Nachricht des Trockenlaufs auf dem Weg der Leuchte; ist die Nachricht null, steht vorne der Grund. */
+function gv_trocken_nachricht($aktion, $g, $b)
+{
+    if ($g['art'] === 'cloud') {
+        list($auftrag, $meldung) = gv_cloud_auftrag($aktion, $b);
+        if ($auftrag === null) {
+            return array($meldung, null);
+        }
+        return array(sprintf(gv_t('TEST.TROCKEN_KOPF_CLOUD'), $aktion, $g['name']),
+            json_encode(array('type' => $auftrag[0], 'instance' => $auftrag[1], 'value' => $auftrag[2]), JSON_UNESCAPED_SLASHES));
+    }
+    list($nachricht, $meldung) = gv_nachricht_bauen($aktion, $g, $b);
+    if ($nachricht === null) {
+        return array($meldung, null);
+    }
+    return array(sprintf(gv_t('TEST.TROCKEN_KOPF'), $aktion, $g['name'], $g['ip'], GV_PORT_BEFEHL), $nachricht);
+}
+
 /**
  * Trockenlauf: zeigt, WAS ein Befehl senden wuerde.
  *
- * Er ruft dieselben zwei Funktionen wie der Dienst - gv_befehl_pruefen() und
- * gv_nachricht_bauen() - und sendet nichts. Deshalb braucht er weder eine
+ * Er ruft dieselben Funktionen wie der Dienst - gv_befehl_pruefen() und
+ * gv_nachricht_bauen(), fuer Cloud-Leuchten gv_cloud_auftrag() - und sendet
+ * nichts. Deshalb braucht er weder eine
  * Verbindung noch einen laufenden Dienst; gerade dann will man es wissen.
  *
  * Rueckgabe: array(stand, Text)
@@ -947,11 +966,11 @@ function gv_trockenlauf()
             $l['art'] === 'rgb' ? sprintf('%02x%02x%02x', $l['r'], $l['g'], $l['b']) : '-',
             $l['kelvin'] === null ? '-' : (string) $l['kelvin']), '');
         foreach ($auftraege as $a) {
-            list($nachricht, $meldung) = gv_nachricht_bauen($a['aktion'], $g, $a);
+            list($kopf, $nachricht) = gv_trocken_nachricht($a['aktion'], $g, $a);
             if ($nachricht === null) {
-                return array(0, $meldung);
+                return array(0, $kopf);
             }
-            $zeilen[] = sprintf(gv_t('TEST.TROCKEN_KOPF'), $a['aktion'], $g['name'], $g['ip'], GV_PORT_BEFEHL);
+            $zeilen[] = $kopf;
             $zeilen[] = $nachricht;
             $zeilen[] = '';
         }
@@ -995,17 +1014,19 @@ function gv_trockenlauf()
     if (!$ok) {
         return array(0, $meldung);
     }
-    list($nachricht, $meldung) = gv_nachricht_bauen($aktion, $g, $b);
+    list($kopf, $nachricht) = gv_trocken_nachricht($aktion, $g, $b);
     if ($nachricht === null) {
-        return array(0, $meldung);
+        return array(0, $kopf);
     }
 
     $zeilen = array();
-    $zeilen[] = sprintf(gv_t('TEST.TROCKEN_KOPF'), $aktion, $g['name'], $g['ip'], GV_PORT_BEFEHL);
+    $zeilen[] = $kopf;
     $zeilen[] = '';
     $zeilen[] = $nachricht;
-    $zeilen[] = '';
-    $zeilen[] = sprintf(gv_t('TEST.TROCKEN_LAENGE'), strlen($nachricht));
+    if ($g['art'] !== 'cloud') {
+        $zeilen[] = '';
+        $zeilen[] = sprintf(gv_t('TEST.TROCKEN_LAENGE'), strlen($nachricht));
+    }
 
     /* Bei ptReal die einzelnen Pakete in Hex danebenstellen - base64 sagt
      * niemandem etwas, die Bytes schon. */

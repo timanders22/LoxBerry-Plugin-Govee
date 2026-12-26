@@ -3030,6 +3030,53 @@ function gv_cloud_zustand($sku, $device)
     ));
 }
 
+/**
+ * Uebersetzt einen Befehl in den Cloud-Befehl: array(array(typ, instanz, wert), '') oder array(null, Meldung).
+ * Der Dienst sendet, was hier herauskommt, und der Trockenlauf im Reiter Test zeigt es.
+ */
+function gv_cloud_auftrag($aktion, $b)
+{
+    $typ = '';
+    $instanz = '';
+    $wert = 0;
+    if ($aktion === 'ein' || $aktion === 'aus') {
+        $typ = 'devices.capabilities.on_off';
+        $instanz = 'powerSwitch';
+        $wert = ($aktion === 'ein') ? 1 : 0;
+    } elseif ($aktion === 'hell' && isset($b['wert']) && (int) $b['wert'] <= 0) {
+        /* Helligkeit 0 heisst auch ueber die Cloud "aus" (U9), wie auf dem
+         * LAN-Weg (gv_nachricht_bauen). Bis 0.9.22 wurde daraus 1 %, obwohl
+         * die Vorlage "0 schaltet aus" zusagt. */
+        $typ = 'devices.capabilities.on_off';
+        $instanz = 'powerSwitch';
+        $wert = 0;
+    } elseif ($aktion === 'hell' && isset($b['wert'])) {
+        $typ = 'devices.capabilities.range';
+        $instanz = 'brightness';
+        $wert = max(1, min(100, (int) $b['wert']));
+    } elseif ($aktion === 'kelvin' && isset($b['wert'])) {
+        $typ = 'devices.capabilities.color_setting';
+        $instanz = 'colorTemperatureK';
+        $wert = (int) $b['wert'];
+    } elseif ($aktion === 'farbe' && isset($b['r'], $b['g'], $b['b'])) {
+        $typ = 'devices.capabilities.color_setting';
+        $instanz = 'colorRgb';
+        $wert = (((int) $b['r']) << 16) + (((int) $b['g']) << 8) + ((int) $b['b']);
+    } elseif ($aktion === 'farbe' && isset($b['wert'])) {
+        /* Farbe als eine Zahl (r*65536 + g*256 + b), wie sie der Baustein
+         * "Farbe als Zahl" der Vorlage "ueber LoxBerry" schickt - dieselbe
+         * Form, die colorRgb erwartet. Bis 0.9.22 lehnte der Cloud-Weg sie ab
+         * (Pruefung 29.09.2026), der Baustein wirkte nie. */
+        $typ = 'devices.capabilities.color_setting';
+        $instanz = 'colorRgb';
+        $wert = max(0, min(16777215, (int) $b['wert']));
+    } else {
+        return array(null, 'Ueber die Cloud sind nur ein, aus, hell, kelvin und farbe moeglich. '
+            . 'Szenen und Segmente brauchen den LAN-Weg.');
+    }
+    return array(array($typ, $instanz, $wert), '');
+}
+
 function gv_cloud_schalten($sku, $device, $typ, $instanz, $wert)
 {
     return gv_cloud_anfrage('/router/api/v1/device/control', array(
