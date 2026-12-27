@@ -305,15 +305,19 @@ function gv_runde_cloud($geraete)
          * da ist - was fehlt, bleibt null und wird nicht erfunden. */
         $werte = array('an' => null, 'hell' => null, 'kelvin' => null,
                        'r' => null, 'g' => null, 'b' => null);
+        $offline = false;
         $caps = isset($antwort['payload']['capabilities'])
             ? (array) $antwort['payload']['capabilities'] : array();
         foreach ($caps as $c) {
             $instanz = isset($c['instance']) ? (string) $c['instance'] : '';
             $wert = isset($c['state']['value']) ? $c['state']['value'] : null;
-            if ($wert === null || !is_scalar($wert)) {
+            /* Ein leerer Text heisst laut Govee "nicht abfragbar" - kein Wert, also auch keine 0. */
+            if ($wert === null || $wert === '' || !is_scalar($wert)) {
                 continue;
             }
-            if ($instanz === 'powerSwitch') {
+            if ($instanz === 'online') {
+                $offline = !$wert;
+            } elseif ($instanz === 'powerSwitch') {
                 $werte['an'] = (int) $wert;
             } elseif ($instanz === 'brightness') {
                 $werte['hell'] = (int) $wert;
@@ -325,6 +329,13 @@ function gv_runde_cloud($geraete)
                 $werte['g'] = ($z >> 8) & 0xFF;
                 $werte['b'] = $z & 0xFF;
             }
+        }
+        /* online = false: die Leuchte ist nicht im WLAN, und die uebrigen Werte sind laut Govee alte Staende ohne
+         * Aussage. Das ist keine Antwort der Leuchte - wie im LAN, wenn sie schweigt. */
+        if ($offline) {
+            gv_log_gebremst('cloudoffline_' . $nr, 'Cloud-Zustand ' . $g['name']
+                . ': Die Leuchte ist laut Govee nicht mit dem WLAN verbunden.');
+            continue;
         }
         $werte['roh'] = substr((string) json_encode($caps), 0, 600);
         $treffer[$nr] = $werte;
