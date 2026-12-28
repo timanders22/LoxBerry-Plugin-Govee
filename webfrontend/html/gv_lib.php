@@ -3024,6 +3024,13 @@ function gv_cloud_anfrage($pfad, $daten = null)
             . 'Bis ' . date('H:i:s', $sperre) . ' wird nicht abgerufen ('
             . ($sperre - time()) . ' s).');
     }
+    /* Kam eben keine Verbindung zustande, wird 5 s lang nicht neu angeklopft: Der Dienst fragt und schaltet die
+     * Cloud-Leuchten nacheinander, und jeder Versuch dauert bis zu 8 s. So lange laegen auch LAN-Abruf und Warteschlange. */
+    static $ohne_netz = null;
+    if ($ohne_netz !== null && hrtime(true) - $ohne_netz[0] < 5 * 1000000000) {
+        return array(null, $ohne_netz[1]);
+    }
+    $ohne_netz = null;
     $ch = curl_init(GV_CLOUD . $pfad);
     $kopf = array(
         'Govee-API-Key: ' . $key,
@@ -3053,12 +3060,18 @@ function gv_cloud_anfrage($pfad, $daten = null)
     $antwort = curl_exec($ch);
     $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $curlfehler = curl_error($ch);
+    $verbunden = (float) curl_getinfo($ch, CURLINFO_APPCONNECT_TIME) > 0;   // 0: Verbindung oder TLS kam nicht zustande
     uhr_merken(gv_paths()['datadir'], uhr_aus_koepfen($gv_kopfzeilen),
         (int) round(1000 * (float) curl_getinfo($ch, CURLINFO_TOTAL_TIME)), (string) parse_url(GV_CLOUD, PHP_URL_HOST));   // Uhrmodul (Frage 95)
     if (PHP_VERSION_ID < 80000) { curl_close($ch); }
 
     if ($antwort === false) {
-        return array(null, 'Die Cloud war nicht erreichbar: ' . $curlfehler);
+        $meldung = 'Die Cloud war nicht erreichbar: ' . $curlfehler;
+        /* Bleibt bei stehender Verbindung nur die Antwort aus, kann es an der einen Leuchte liegen: die anderen weiter fragen. */
+        if (!$verbunden) {
+            $ohne_netz = array(hrtime(true), $meldung);
+        }
+        return array(null, $meldung);
     }
     if ($code === 429) {
         $warten = gv_retry_after(isset($gv_kopfzeilen['retry-after']) ? $gv_kopfzeilen['retry-after'] : '');
