@@ -251,7 +251,7 @@ function gv_runde($horcher, $geraete, $wartezeit = 2)
     }
     $treffer = array();
     if ($offen) {
-        foreach (gv_udp_horchen($horcher, $wartezeit, 60) as $a) {
+        foreach (gv_udp_horchen($horcher, $wartezeit, 60, $offen) as $a) {
             if (!isset($offen[$a['von']])) {
                 continue;
             }
@@ -751,6 +751,7 @@ function gv_befehl_ausfuehren($b, $horcher)
     if (!$ok) {
         return array(0, $fehler);
     }
+    gv_soll_merken($nr, $b, $nachricht);
     /* Gesendet ist nicht bestaetigt: UDP kennt keine Quittung, und die
      * Govee-Leuchten antworten auf Steuerbefehle nicht. Genau das steht in
      * der Meldung - ein "erledigt", das niemand geprueft hat, waere gelogen.
@@ -770,6 +771,134 @@ function gv_befehl_ausfuehren($b, $horcher)
             ? 'und die Statusabfrage zeigt diese Betriebsart nicht - ob sie angekommen ist, '
               . 'sieht nur, wer auf die Leuchte schaut.'
             : 'ob es angekommen ist, zeigt die naechste Statusabfrage.'));
+}
+
+/* ==================================================================
+ * Nachsenden
+ *
+ * Geht das UDP-Paket eines Befehls verloren, blieb die Leuchte bisher, wie sie
+ * war, und die Befehlsbremse hielt die Wiederholung 60 s lang zurueck. Deshalb
+ * wird jeder Sollwert (ein, aus, hell, kelvin, farbe) GV_SOLL_RUHE Sekunden
+ * nach dem letzten Befehl an die Leuchte einmal mit devStatus verglichen und
+ * bei Abweichung oder ohne Antwort nachgesendet, hoechstens GV_SOLL_NACH mal.
+ * Bestaetigt ist erledigt: Wer danach in der Govee-App schaltet, wird nicht
+ * ueberstimmt. Szenen, Musik und Segmente zeigt devStatus nicht; sie werden
+ * nicht nachgesendet.
+ * ================================================================== */
+define('GV_SOLL_RUHE', 3);
+define('GV_SOLL_NACH', 2);
+$gv_soll = array();     // Nummer => offen (Groesse => Wert und Nachricht), ts, nach
+
+/** Einen gesendeten Befehl zur Pruefung vormerken. */
+function gv_soll_merken($nr, array $b, $nachricht)
+{
+    global $gv_soll;
+    $w = gv_bremse_wert($b);
+    if ($w === null) {
+        unset($gv_soll[$nr]);       // eine Szene loest alles ab, was noch offen war
+        return;
+    }
+    list($groesse, $wert) = $w;
+    if ($groesse === 'hell' && (int) $wert <= 0) {      // geht als "aus" hinaus, siehe gv_nachricht_bauen()
+        $groesse = 'an';
+        $wert = '0';
+    }
+    $offen = isset($gv_soll[$nr]) ? $gv_soll[$nr]['offen'] : array();
+    if ($groesse === 'an' && $wert === '0') {
+        $offen = array();
+    } elseif (isset($offen['an']) && $offen['an']['wert'] === '0') {
+        unset($offen['an']);        // hell, kelvin und farbe schalten eine Leuchte womoeglich ein
+    }
+    if ($groesse === 'kelvin' || $groesse === 'farbe') {
+        unset($offen['kelvin'], $offen['farbe']);
+    }
+    unset($offen[$groesse]);        // der neueste Wert ans Ende: Die Reihenfolge bleibt die der Befehle
+    $offen[$groesse] = array('wert' => $wert, 'nachricht' => $nachricht);
+    $gv_soll[$nr] = array('offen' => $offen, 'ts' => microtime(true), 'nach' => 0);
+}
+
+/** Meldet die Leuchte den Sollwert? Ein Feld, das sie nicht liefert, laesst sich nicht pruefen und gilt als erfuellt. */
+function gv_soll_erfuellt($groesse, $wert, $z)
+{
+    if ($groesse === 'farbe') {
+        foreach (array('r', 'g', 'b') as $i => $k) {
+            if ($z[$k] !== null && abs($z[$k] - hexdec(substr($wert, 2 * $i, 2))) > 5) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /* Ein wenig Spielraum fuer Leuchten, die gerundet melden. */
+    $spiel = array('an' => 0, 'hell' => 2, 'kelvin' => 100);
+    return $z[$groesse] === null || abs($z[$groesse] - (int) $wert) <= $spiel[$groesse];
+}
+
+/** Die faelligen Leuchten fragen und nachsenden, was sie nicht melden. */
+function gv_soll_pruefen($horcher)
+{
+    global $gv_soll;
+    if (!$gv_soll) {
+        return;
+    }
+    $cfg = gv_config();
+    if (empty($cfg['steuerung_ein'])) {
+        $gv_soll = array();
+        return;
+    }
+    $alle = gv_geraete();
+    $jetzt = microtime(true);
+    $fragen = array();
+    foreach ($gv_soll as $nr => $s) {
+        if (!isset($alle[$nr]) || $alle[$nr]['art'] !== 'lan') {
+            unset($gv_soll[$nr]);
+        } elseif ($jetzt - $s['ts'] >= GV_SOLL_RUHE || $jetzt < $s['ts']) {     // auch nach einem Uhrsprung zurueck
+            $fragen[$nr] = $alle[$nr];
+        }
+    }
+    if (!$fragen) {
+        return;
+    }
+    $treffer = gv_runde($horcher, $fragen, 1);
+    foreach ($fragen as $nr => $g) {
+        $z = isset($treffer[$nr]) ? $treffer[$nr] : null;
+        $offen = $gv_soll[$nr]['offen'];
+        $nach = $gv_soll[$nr]['nach'];
+        if ($z !== null) {
+            foreach ($offen as $groesse => $o) {
+                if (gv_soll_erfuellt($groesse, $o['wert'], $z)) {
+                    unset($offen[$groesse]);
+                }
+            }
+            if ($z['an'] === 0 && !isset($offen['an'])) {
+                $offen = array();   // eine ausgeschaltete Leuchte nimmt Helligkeit und Farbe womoeglich nicht an
+            }
+        }
+        if (!$offen) {
+            unset($gv_soll[$nr]);
+            continue;
+        }
+        $was = $g['name'] . ' (' . $g['ip'] . '), ' . str_replace('an', 'ein/aus', implode(', ', array_keys($offen))) . ': '
+             . ($z === null ? 'keine Antwort auf die Statusabfrage' : 'die Leuchte meldet einen anderen Stand');
+        $ziel = gv_adresse_aufloesen($g['ip']);
+        if ($nach >= GV_SOLL_NACH || $ziel === '') {
+            unset($gv_soll[$nr]);
+            gv_log_gebremst('soll_' . $nr, 'Nicht bestaetigt an ' . $was . '. Es wird nicht weiter nachgesendet.');
+            continue;
+        }
+        foreach ($offen as $o) {
+            gv_udp_senden($ziel, GV_PORT_BEFEHL, $o['nachricht']);
+        }
+        $gv_soll[$nr] = array('offen' => $offen, 'ts' => microtime(true), 'nach' => $nach + 1);
+        $zeile = 'Nachgesendet (' . ($nach + 1) . ' von ' . GV_SOLL_NACH . ') an ' . $was . '.';
+        if ($z === null) {
+            gv_log_gebremst('soll_stumm_' . $nr, $zeile);       // eine stromlose Leuchte soll das Protokoll nicht fuellen
+        } else {
+            gv_log($zeile);
+        }
+    }
+    if ($treffer) {
+        gv_abbild_schreiben($treffer, array());     // wer antwortet, dessen Stand ist frisch; wer schweigt, zaehlt hier nicht als Fehlversuch
+    }
 }
 
 /** Die Grundbefehle ueber die Cloud. Szenen und Segmente bleiben dem LAN vorbehalten. */
@@ -1018,6 +1147,7 @@ do {
     }
 
     gv_warteschlange($gv_horcher);
+    gv_soll_pruefen($gv_horcher);
 
     if (++$gv_runden % 600 === 0) {
         gv_aufraeumen();

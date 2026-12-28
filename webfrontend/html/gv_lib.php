@@ -2135,8 +2135,10 @@ function gv_netzfehler($nr, $text, $ip)
  * $sekunden ist die Gesamtdauer, $max die harte Obergrenze an Nachrichten -
  * jede Leseschleife bekommt eine Rundenobergrenze, sonst haelt eine
  * schwatzhafte Gegenstelle den Dienst fest.
+ * $status_von (IP => beliebig): sobald von jeder dieser Adressen ein devStatus
+ * da ist, endet das Horchen vorzeitig - Befehle warten dann nicht mit.
  */
-function gv_udp_horchen($handle, $sekunden = 2, $max = 60)
+function gv_udp_horchen($handle, $sekunden = 2, $max = 60, array $status_von = array())
 {
     $out = array();
     $ende = microtime(true) + max(0.2, (float) $sekunden);
@@ -2167,6 +2169,12 @@ function gv_udp_horchen($handle, $sekunden = 2, $max = 60)
         $von_ip = preg_replace('/:\d+$/', '', (string) $von);
         gv_mitschnitt('<-', $von_ip, $daten);
         $out[] = array('von' => $von_ip, 'json' => $j);
+        if (isset($status_von[$von_ip], $j['msg']['cmd']) && $j['msg']['cmd'] === 'devStatus') {
+            unset($status_von[$von_ip]);
+            if (!$status_von) {
+                break;
+            }
+        }
     }
     return $out;
 }
