@@ -371,6 +371,7 @@ function gv_abbild_schreiben($treffer, $gefragt)
 
     $fehl_alt = array_column($altg, 'fehl', 'name');
     $neu = array();
+    $ansage = array();
     $ok_gesamt = 0;
     $gefragt_n = 0;
     foreach (gv_geraete() as $nr => $g) {
@@ -397,7 +398,9 @@ function gv_abbild_schreiben($treffer, $gefragt)
              * alt kennzeichnen. Eine erfundene 0 waere eine stille
              * Falschaussage - in der Loxone-App saehe alles normal aus. */
             $vorher = isset($altg[$nr]) && is_array($altg[$nr]) ? $altg[$nr] : array();
-            if (isset($fehl_alt[$g['name']])) { $vorher['fehl'] = $fehl_alt[$g['name']]; }     // wie die Meldung am Namen: eine neu angelegte Zeile derselben Leuchte zaehlt weiter
+            /* Nur eine neu angelegte Zeile uebernimmt den Zaehler ueber den Namen, damit dieselbe Leuchte weiterzaehlt. Tragen
+             * zwei Leuchten denselben Namen, setzte die erreichbare sonst in jeder Runde den Zaehler der stummen zurueck. */
+            if (!isset($vorher['fehl']) && isset($fehl_alt[$g['name']])) { $vorher['fehl'] = $fehl_alt[$g['name']]; }
             $wer = array('name' => $g['name'], 'art' => $g['art'], 'ip' => $g['ip'], 'sku' => $g['sku'], 'pixel' => $g['pixel']);
             $eintrag = array_merge(array(
                 'an' => null, 'hell' => null, 'kelvin' => null,
@@ -423,8 +426,16 @@ function gv_abbild_schreiben($treffer, $gefragt)
         /* Die Leuchte als Ansage: drei Fehlversuche in Folge und 30 Minuten Dauer; der Name des Nutzers, nie SKU oder Adresse.
          * Eine Cloud-Leuchte ohne Cloud oder hinterlegten Schluessel wird nicht gefragt: null setzt still zurueck. */
         $aus = $g['art'] === 'cloud' && !$cloud;
-        if ($aus || $z !== null || isset($gefragt[$nr])) { gv_ansage_flanke('geraet', $aus ? null : !empty($eintrag['fehl']) && (int) $eintrag['fehl'] >= 3, $g['name'], 1800, null, max(600, gv_altersgrenze($cfg, $g['art']))); }
+        $a = isset($ansage[$g['name']]) ? $ansage[$g['name']] : array('ruf' => false, 'gestoert' => null, 'luecke' => 600);
+        $a['ruf'] = $a['ruf'] || $aus || $z !== null || isset($gefragt[$nr]);
+        if (!$aus) { $a['gestoert'] = $a['gestoert'] || (!empty($eintrag['fehl']) && (int) $eintrag['fehl'] >= 3); }
+        $a['luecke'] = max($a['luecke'], gv_altersgrenze($cfg, $g['art']));
+        $ansage[$g['name']] = $a;
         $neu[$nr] = $eintrag;
+    }
+    /* Einmal je Name: der Merker haengt am Namen, zwei gleichnamige Leuchten setzten einander sonst zurueck. */
+    foreach ($ansage as $name => $a) {
+        if ($a['ruf']) { gv_ansage_flanke('geraet', $a['gestoert'], $name, 1800, null, $a['luecke']); }
     }
     foreach (array_diff(array_column($altg, 'name'), array_column($neu, 'name')) as $weg) { gv_ansage_flanke('geraet', null, $weg); }     // entfernt oder umbenannt
 
